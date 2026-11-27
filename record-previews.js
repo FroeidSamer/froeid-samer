@@ -1,15 +1,25 @@
 // Records a short, clean, auto-scrolling video of each live site -> previews/<name>.mp4
 //
 // Setup (once):   npm i playwright && npx playwright install chromium
-// Run:            node record-previews.js
-// mp4 conversion + trimming needs ffmpeg installed.
+// Run all:        node record-previews.js
+// Run some:       node record-previews.js damas coffee
 //
-// How cookie banners / popups are handled (3 layers):
-//  1. A first "prep" visit (not recorded) clicks the accept / close buttons, and the saved
-//     cookies/localStorage are reused for the recording, so most banners never appear.
-//  2. Inside the recorded page, CSS hides known banner / chat-widget selectors and a small script
-//     keeps removing fixed popups (cookie text, modals, overlays, chat bubbles) and unlocks scrolling.
-//  3. The loading part of the recording is trimmed off, so the video starts on a clean page.
+// Optional environment variables:
+//   HEADED=1          show a real browser window (lets you tick a "verify you are human" box once by hand)
+//   CHROME=1          use your installed Google Chrome instead of Playwright's Chromium
+//   PREVIEW_TOKEN=xyz send the header "x-preview-token: xyz" with every request, so your site/CDN can
+//                     let the recorder through its bot check (add that exception on the site side)
+//
+// Needs ffmpeg for mp4 conversion, trimming and the blank-video check.
+//
+// What it does per site:
+//  1. PREP visit (not recorded): waits out any human-verification page, accepts cookies, closes popups,
+//     and saves the cookies (including a passed verification) for the recording.
+//  2. RECORDED visit: waits for the page, force-loads lazy images, does a fast WARM-UP scroll so lazy
+//     content and reveal-on-scroll sections are already loaded, jumps back to the top, then scrolls
+//     smoothly. Everything before the smooth scroll is trimmed from the final video.
+//  3. CHECK: the finished video is scanned for blank/white frames. A blank result is retried once and,
+//     if it is still blank, is NOT saved as the preview (saved as previews/_check-<name>.mp4 instead).
 
 const { chromium } = require('playwright');
 const { execFileSync } = require('child_process');
@@ -23,14 +33,21 @@ const SITES = {
   coffee:   'https://coffeeshop.gt.tc',
 };
 
+const HEADED = process.env.HEADED === '1';
+const USE_CHROME = process.env.CHROME === '1';
+const TOKEN = process.env.PREVIEW_TOKEN || '';
+const ONLY = process.argv.slice(2);
+
 const OUT = path.join(__dirname, 'previews');
 const TMP = path.join(__dirname, '.recording-tmp');
 const SIZE = { width: 1280, height: 800 };
 const SPEED = 220;        // px per second
 const MAX_SCROLL = 3500;  // px
 const HOLD = 0.6;         // seconds shown before the scroll starts
+const CHALLENGE_WAIT = HEADED ? 120000 : 45000;  // max wait for a human-verification page
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
-// Buttons to click (exact selectors of popular cookie / popup plugins)
+// Buttons to click (selectors of popular cookie / popup plugins)
 const CLICK_SELECTORS = [
   '#onetrust-accept-btn-handler',
   '#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll',
@@ -41,8 +58,6 @@ const CLICK_SELECTORS = [
   '.cc-allow', '.cc-dismiss', '.cc-btn.cc-allow',
   '.moove-gdpr-infobar-allow-all',
   '.borlabs-cookie-accept, ._brlbs-btn-accept-all',
-  '#usercentrics-root >>> button[data-testid="uc-accept-all-button"]',
-  '#complianz .cmplz-accept',
   '.pum-close', '.popmake-close', '.mfp-close', '.modal-close', '.popup-close',
   '.elementor-popup-modal .dialog-close-button',
   '[data-dismiss="modal"]', 'button[aria-label="Close" i]', 'button[aria-label="Schließen" i]',
@@ -50,6 +65,9 @@ const CLICK_SELECTORS = [
 
 // Buttons recognised by their text (EN / DE / AR)
 const ACCEPT_RE = /^\s*(accept( all)?( cookies)?|allow( all)?( cookies)?|i agree|agree( & close)?|ok(ay)?|got it|alle akzeptieren|alles akzeptieren|akzeptieren|zustimmen|einverstanden|verstanden|alle zulassen|موافق|أوافق|قبول|قبول الكل)\s*$/i;
+
+// Titles / short texts of "are you human?" interstitial pages
+const CHALLENGE_RE = /just a moment|checking your browser|attention required|verify(ing)? (that )?you are (a )?human|are you (a )?human|security check|ddos protection|bot verification|one more step/i;
 
 // Runs INSIDE the page (serialized by Playwright, so it must not use outer variables)
 function cleanerInPage() {
@@ -60,6 +78,11 @@ function cleanerInPage() {
     '#onetrust-consent-sdk,#CybotCookiebotDialog,.cmplz-cookiebanner,#cookie-law-info-bar,#cookie-notice,' +
     '.cc-window,.cookie-notice,.cookie-banner,#tidio-chat,#tidio-chat-iframe,iframe[id*="tidio" i],' +
     '.pum-overlay,.pum-container,.mfp-bg,.mfp-wrap{display:none!important}';
+  // Only a handful of candidates are inspected (cheap), never every node on the page.
+  const SEL = '[id*="cookie" i],[class*="cookie" i],[id*="consent" i],[class*="consent" i],[id*="gdpr" i],[class*="gdpr" i],' +
+    '[id*="popup" i],[class*="popup" i],[id*="modal" i],[class*="modal" i],[class*="overlay" i],[class*="newsletter" i],' +
+    '[id*="chat" i],[class*="chat" i],[id*="whatsapp" i],[class*="whatsapp" i],[class*="announcement" i]';
+  let hiddenAny = false;
 
   function inject() {
     if (document.getElementById('__preview_clean_css')) return;
@@ -71,29 +94,44 @@ function cleanerInPage() {
     root.appendChild(st);
   }
 
-  function hide(el) { el.style.setProperty('display', 'none', 'important'); }
+  function check(el) {
+    if (!el || el.nodeType !== 1 || el.dataset.__cleaned) return;
+    if (el.matches('html,body,header,nav') || el.closest('header,nav')) return;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none') return;
+    if (cs.position !== 'fixed' && cs.position !== 'sticky') return;
+    const meta = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' +
+                 (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '');
+    const txt = (el.innerText || '').slice(0, 800);
+    if (KEY.test(meta) || (txt.length > 0 && txt.length < 700 && TEXT.test(txt))) {
+      el.dataset.__cleaned = '1';
+      el.style.setProperty('display', 'none', 'important');
+      hiddenAny = true;
+    }
+  }
+
+  function eagerImages() {
+    document.querySelectorAll('img').forEach(img => {
+      try {
+        if (img.loading === 'lazy') img.loading = 'eager';
+        const ds = img.getAttribute('data-src') || img.getAttribute('data-lazy-src');
+        if (ds && (!img.getAttribute('src') || img.getAttribute('src').startsWith('data:'))) img.src = ds;
+        const dss = img.getAttribute('data-srcset') || img.getAttribute('data-lazy-srcset');
+        if (dss && !img.getAttribute('srcset')) img.srcset = dss;
+      } catch (e) {}
+    });
+  }
 
   function clean() {
     try {
       inject();
       if (!document.body) return;
-      const vh = window.innerHeight;
-      document.querySelectorAll('div,section,aside,iframe,dialog,form,ul').forEach(el => {
-        if (el.dataset.__cleaned) return;
-        const cs = getComputedStyle(el);
-        if (cs.display === 'none') return;
-        if (cs.position !== 'fixed' && cs.position !== 'sticky') return;
-        if (el.matches('header,nav') || el.closest('header,nav')) return;
-        const meta = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' +
-                     (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '');
-        const txt = (el.innerText || '').slice(0, 800);
-        const byName = KEY.test(meta);
-        const byText = txt.length > 0 && txt.length < 700 && TEXT.test(txt);
-        if (byName || byText) { el.dataset.__cleaned = '1'; hide(el); }
-      });
-      // unlock scroll if a popup froze the page
-      const b = document.body, h = document.documentElement;
-      if (h.scrollHeight > vh * 1.2) {
+      eagerImages();
+      document.querySelectorAll(SEL).forEach(check);
+      document.querySelectorAll('body > *, body > * > *').forEach(check);
+      if (hiddenAny) {
+        // a popup may have frozen scrolling: unlock it
+        const b = document.body, h = document.documentElement;
         [h, b].forEach(n => {
           if (getComputedStyle(n).overflowY === 'hidden') n.style.setProperty('overflow-y', 'auto', 'important');
         });
@@ -104,8 +142,14 @@ function cleanerInPage() {
 
   document.addEventListener('DOMContentLoaded', clean);
   window.addEventListener('load', clean);
-  setInterval(clean, 300);
+  setInterval(clean, 1000);
   try { clean(); } catch (e) {}
+}
+
+function contextOptions() {
+  const o = { viewport: SIZE, userAgent: UA };
+  if (TOKEN) o.extraHTTPHeaders = { 'x-preview-token': TOKEN };
+  return o;
 }
 
 async function dismiss(page) {
@@ -127,82 +171,204 @@ async function dismiss(page) {
   }
 }
 
+// ---- human-verification page ("Just a moment...", "Verify you are human", ...) ----
+async function isChallenge(page) {
+  try {
+    if (CHALLENGE_RE.test(await page.title())) return true;
+    return await page.evaluate(src => {
+      const rx = new RegExp(src, 'i');
+      const text = ((document.body && document.body.innerText) || '').trim();
+      if (document.querySelector('#challenge-form, #challenge-running, #cf-challenge-running, .cf-browser-verification')) return true;
+      return text.length < 1200 && rx.test(text);   // short page that talks about verification
+    }, CHALLENGE_RE.source);
+  } catch { return false; }
+}
+
+async function waitForChallenge(page, label) {
+  if (!(await isChallenge(page))) return;
+  console.log('  ' + label + ': human-verification page detected, waiting up to ' + CHALLENGE_WAIT / 1000 + 's' +
+    (HEADED ? ' (tick the box in the browser window if it asks)' : '') + ' ...');
+  const end = Date.now() + CHALLENGE_WAIT;
+  while (Date.now() < end) {
+    await page.waitForTimeout(1000);
+    if (!(await isChallenge(page))) {
+      await page.waitForLoadState('load').catch(() => {});
+      return;
+    }
+  }
+  throw new Error('human verification page did not clear');
+}
+
+async function load(page, url) {
+  try { await page.goto(url, { waitUntil: 'load', timeout: 60000 }); }
+  catch (e) { console.log('  slow page, continuing'); }
+  await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+}
+
+// Fast scroll through the part we will record so lazy images / reveal-on-scroll sections load first
+async function warmUp(page) {
+  await page.evaluate(async ({ max }) => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const vh = window.innerHeight;
+    let y = 0;
+    for (let i = 0; i < 40; i++) {
+      const limit = Math.min(Math.max(0, document.documentElement.scrollHeight - vh), max);
+      if (y >= limit) break;
+      y = Math.min(limit, y + vh * 0.6);
+      window.scrollTo(0, y);
+      await sleep(400);
+    }
+    try { await document.fonts.ready; } catch (e) {}
+  }, { max: MAX_SCROLL });
+  // wait (up to 20s) until the images that are on the page have finished loading
+  await page.waitForFunction(
+    () => Array.from(document.images).every(i => i.complete),
+    null, { timeout: 20000 }
+  ).catch(() => {});
+  await page.evaluate(() => window.scrollTo(0, 0));
+}
+
 function hasFfmpeg() {
   try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; }
   catch { return false; }
 }
 
-(async () => {
-  const ffmpeg = hasFfmpeg();
-  if (!ffmpeg) console.log('ffmpeg not found: videos will be saved as .webm without trimming.');
-  fs.mkdirSync(OUT, { recursive: true });
-  const browser = await chromium.launch();
+// Share of sampled frames that are (almost) blank white + longest blank run, in samples (2 per second)
+function blankStats(file) {
+  try {
+    const out = execFileSync('ffmpeg', [
+      '-v', 'error', '-i', file,
+      '-vf', 'fps=2,signalstats,metadata=print:key=lavfi.signalstats.YMIN:file=-',
+      '-f', 'null', '-',
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 });
+    const vals = [...out.matchAll(/lavfi\.signalstats\.YMIN=(\d+(?:\.\d+)?)/g)].map(m => +m[1]);
+    if (!vals.length) return null;
+    let run = 0, longest = 0, blank = 0;
+    for (const v of vals) {
+      if (v >= 225) { blank++; run++; longest = Math.max(longest, run); } else run = 0;
+    }
+    return { ratio: blank / vals.length, longest };
+  } catch { return null; }
+}
 
-  for (const [name, url] of Object.entries(SITES)) {
-    console.log('\n' + name, url);
-    fs.rmSync(TMP, { recursive: true, force: true });
-
-    // 1) Prep visit (not recorded): accept cookies / close popups, keep the session state
-    const prep = await browser.newContext({ viewport: SIZE });
-    const prepPage = await prep.newPage();
-    await prep.addInitScript(cleanerInPage);
-    try { await prepPage.goto(url, { waitUntil: 'networkidle', timeout: 45000 }); }
-    catch (e) { console.log('  prep: slow page, continuing'); }
-    await prepPage.waitForTimeout(2500);
-    await dismiss(prepPage);
-    const state = await prep.storageState();
-    await prep.close();
-
-    // 2) Recorded visit with the saved state + the in-page cleaner
-    const ctx = await browser.newContext({
-      viewport: SIZE,
-      storageState: state,
-      recordVideo: { dir: TMP, size: SIZE },
-    });
+async function prepVisit(browser, url) {
+  const ctx = await browser.newContext(contextOptions());
+  try {
     await ctx.addInitScript(cleanerInPage);
     const page = await ctx.newPage();
+    await load(page, url);
+    await waitForChallenge(page, 'prep');
+    await page.waitForTimeout(2500);
+    await dismiss(page);
+    return await ctx.storageState();
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function recordOnce(browser, url, state, extra) {
+  fs.rmSync(TMP, { recursive: true, force: true });
+  const ctx = await browser.newContext({
+    ...contextOptions(),
+    storageState: state,
+    recordVideo: { dir: TMP, size: SIZE },
+  });
+  let page, startAt = 0, error = null, scrollable = true;
+  try {
+    await ctx.addInitScript(cleanerInPage);
+    page = await ctx.newPage();
     const t0 = Date.now();
 
-    try { await page.goto(url, { waitUntil: 'networkidle', timeout: 45000 }); }
-    catch (e) { console.log('  slow page, continuing'); }
-    await page.waitForTimeout(2500);   // give delayed popups time to appear and get cleaned
+    await load(page, url);
+    await waitForChallenge(page, 'recording');
+    await page.waitForTimeout(2500 + extra);       // delayed popups appear (and get cleaned)
     await dismiss(page);
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await page.waitForTimeout(800);
+    await warmUp(page);                            // lazy content + reveal animations
+    await page.waitForTimeout(1200 + extra);
 
-    const startAt = Math.max(0, (Date.now() - t0) / 1000 - HOLD);  // trim the loading part
+    startAt = Math.max(0, (Date.now() - t0) / 1000 - HOLD);   // everything before this gets trimmed
 
-    await page.evaluate(({ speed, max, vh }) => new Promise(resolve => {
+    scrollable = await page.evaluate(({ speed, max, vh }) => new Promise(resolve => {
       const limit = Math.max(0, Math.min(document.documentElement.scrollHeight - vh, max));
+      if (limit < 100) { setTimeout(() => resolve(false), 3000); return; }
       const start = performance.now();
       (function step(now) {
         const y = Math.min(limit, ((now - start) / 1000) * speed);
         window.scrollTo(0, y);
-        if (y < limit) requestAnimationFrame(step); else setTimeout(resolve, 900);
+        if (y < limit) requestAnimationFrame(step); else setTimeout(() => resolve(true), 900);
       })(start);
     }), { speed: SPEED, max: MAX_SCROLL, vh: SIZE.height });
+  } catch (e) {
+    error = e;
+  }
+  const video = page ? page.video() : null;
+  await ctx.close();                               // finalizes the .webm
+  if (error) throw error;
+  return { webm: await video.path(), startAt, scrollable };
+}
 
-    const video = page.video();
-    await ctx.close();                 // finalizes the .webm
-    const webm = await video.path();
+(async () => {
+  const ffmpeg = hasFfmpeg();
+  if (!ffmpeg) console.log('ffmpeg not found: no trimming / mp4 / blank check. Videos will be saved as .webm.');
+  fs.mkdirSync(OUT, { recursive: true });
 
-    if (ffmpeg) {
-      const mp4 = path.join(OUT, name + '.mp4');
-      execFileSync('ffmpeg', [
-        '-y', '-ss', startAt.toFixed(2), '-i', webm, '-an',
-        '-vf', 'scale=960:-2', '-r', '24',
-        '-c:v', 'libx264', '-crf', '30', '-preset', 'veryfast',
-        '-pix_fmt', 'yuv420p', '-movflags', '+faststart', mp4,
-      ], { stdio: 'ignore' });
-      console.log('  saved', mp4);
-    } else {
-      const dest = path.join(OUT, name + '.webm');
-      fs.copyFileSync(webm, dest);
-      console.log('  saved', dest, '(rename data-video paths in index.html to .webm)');
+  const launch = { headless: !HEADED, args: ['--disable-blink-features=AutomationControlled'] };
+  if (USE_CHROME) launch.channel = 'chrome';
+  const browser = await chromium.launch(launch);
+
+  const names = Object.keys(SITES).filter(n => !ONLY.length || ONLY.includes(n));
+  const report = {};
+
+  for (const name of names) {
+    const url = SITES[name];
+    console.log('\n' + name, url);
+    try {
+      const state = await prepVisit(browser, url);
+
+      let result = null, stats = null, tmpMp4 = path.join(OUT, '_tmp-' + name + '.mp4');
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const extra = attempt === 1 ? 0 : 6000;
+        if (attempt === 2) console.log('  video looks blank, retrying with longer waits ...');
+        result = await recordOnce(browser, url, state, extra);
+
+        if (!ffmpeg) break;
+        const startAt = Math.min(result.startAt, 120);
+        execFileSync('ffmpeg', [
+          '-y', '-ss', startAt.toFixed(2), '-i', result.webm, '-an',
+          '-vf', 'scale=960:-2', '-r', '24',
+          '-c:v', 'libx264', '-crf', '30', '-preset', 'veryfast',
+          '-pix_fmt', 'yuv420p', '-movflags', '+faststart', tmpMp4,
+        ], { stdio: 'ignore' });
+        stats = blankStats(tmpMp4);
+        const bad = stats && (stats.ratio >= 0.25 || stats.longest >= 6);
+        if (!bad) break;
+      }
+
+      if (!ffmpeg) {
+        const dest = path.join(OUT, name + '.webm');
+        fs.copyFileSync(result.webm, dest);
+        report[name] = 'saved ' + dest + ' (not trimmed/checked; use .webm in data-video)';
+        continue;
+      }
+
+      const bad = stats && (stats.ratio >= 0.25 || stats.longest >= 6);
+      if (bad) {
+        const check = path.join(OUT, '_check-' + name + '.mp4');
+        fs.renameSync(tmpMp4, check);
+        report[name] = 'BLANK (' + Math.round(stats.ratio * 100) + '% white frames) - NOT used. Look at ' + check;
+      } else {
+        fs.renameSync(tmpMp4, path.join(OUT, name + '.mp4'));
+        report[name] = 'OK' + (result.scrollable ? '' : ' (warning: page was not scrollable, video is static)');
+      }
+    } catch (e) {
+      report[name] = 'SKIPPED: ' + e.message;
+      try { fs.rmSync(path.join(OUT, '_tmp-' + name + '.mp4'), { force: true }); } catch {}
     }
+    console.log('  ->', report[name]);
   }
 
   await browser.close();
   fs.rmSync(TMP, { recursive: true, force: true });
-  console.log('\nDone.');
+  console.log('\n=== Summary ===');
+  for (const [n, r] of Object.entries(report)) console.log(n.padEnd(10), r);
 })();
