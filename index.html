@@ -245,82 +245,6 @@
             margin: 0 auto;
         }
 
-        /* Live preview (auto-load + auto-scroll on hover) */
-        .project-preview {
-            position: relative;
-            height: 220px;
-            overflow: hidden;
-            background: #0b1220;
-            border-bottom: 1px solid var(--border);
-        }
-
-        .project-preview .preview-placeholder {
-            position: absolute;
-            inset: 0;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 0.5rem;
-            color: var(--text-secondary);
-            font-size: 0.85rem;
-            background: linear-gradient(135deg, #111a2e, #1b2744);
-            transition: opacity 0.4s ease;
-            z-index: 2;
-        }
-
-        .project-preview .preview-placeholder i {
-            font-size: 1.6rem;
-            color: var(--primary);
-        }
-
-        .project-preview.is-loaded .preview-placeholder {
-            opacity: 0;
-            pointer-events: none;
-        }
-
-        .project-preview video.preview-video {
-            position: absolute;
-            inset: 0;
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            object-position: top;
-            background: #0b1220;
-        }
-
-        .project-preview.is-loaded::after {
-            content: "\25B6  Hover to preview";
-            position: absolute;
-            right: 10px;
-            bottom: 10px;
-            padding: 0.3rem 0.7rem;
-            border-radius: 999px;
-            background: rgba(15, 23, 42, 0.8);
-            color: var(--text-primary);
-            font-size: 0.72rem;
-            z-index: 3;
-            pointer-events: none;
-            transition: opacity 0.3s ease;
-        }
-
-        .project-card:hover .project-preview.is-loaded::after {
-            opacity: 0;
-        }
-
-        .project-preview iframe {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 1280px;
-            height: 5000px;
-            border: 0;
-            transform-origin: top left;
-            pointer-events: none;
-            will-change: transform;
-            background: #fff;
-        }
-
         .project-card {
             background: var(--bg-card);
             border-radius: 12px;
@@ -484,13 +408,6 @@
             to {
                 opacity: 1;
                 transform: translateY(0);
-            }
-        }
-
-        /* Mid screens: 2 columns */
-        @media (max-width: 1024px) {
-            .projects-grid {
-                grid-template-columns: repeat(2, 1fr);
             }
         }
 
@@ -843,9 +760,34 @@
             <div class="projects-grid">
                 <!-- Project 1 -->
                 <div class="project-card">
-                    <div class="project-preview" data-url="https://mhbouzo-transport.de" data-video="previews/mhbouzo.mp4">
-                        <div class="preview-placeholder"><i class="fas fa-play-circle"></i><span>Hover to preview</span></div>
+                    <div class="project-header">
+                        <div class="project-category">Bilingual Business Website</div>
+                        <h3>DAMAS</h3>
+                        <p class="project-description">Bilingual (English & German) PHP website with MySQL backend and responsive design. Professional business website designed to provide clean and responsive user experience while supporting multilingual content and dynamic page management for business presentation.</p>
                     </div>
+                    <div class="project-body">
+                        <ul class="project-features">
+                            <li>Bilingual support (English & German)</li>
+                            <li>Dynamic content management</li>
+                            <li>PHP backend with MySQL</li>
+                            <li>SEO-friendly structure</li>
+                            <li>Responsive design across devices</li>
+                        </ul>
+                        <div class="project-tags">
+                            <span class="tag">PHP</span>
+                            <span class="tag">MySQL</span>
+                            <span class="tag">Bootstrap</span>
+                            <span class="tag">JavaScript</span>
+                        </div>
+                        <p style="font-size: 0.85rem; color: var(--text-secondary); margin: 0.75rem 0;">Duration: 1 Week | Type: Corporate/Business</p>
+                        <a href="https://damas.peterkostandy.com" class="project-link" target="_blank">
+                            Visit Project <i class="fas fa-external-link-alt"></i>
+                        </a>
+                    </div>
+                </div>
+
+                <!-- Project 2 -->
+                <div class="project-card">
                     <div class="project-header">
                         <div class="project-category">Transport & Logistics</div>
                         <h3>MHBouzo Transport</h3>
@@ -871,11 +813,8 @@
                     </div>
                 </div>
 
-                <!-- Project 2 -->
+                <!-- Project 3 -->
                 <div class="project-card">
-                    <div class="project-preview" data-url="https://alkhaledfurniture.com" data-video="previews/alkhaled.mp4">
-                        <div class="preview-placeholder"><i class="fas fa-play-circle"></i><span>Hover to preview</span></div>
-                    </div>
                     <div class="project-header">
                         <div class="project-category">Furniture Business</div>
                         <h3>Al Khaled Furniture</h3>
@@ -901,11 +840,8 @@
                     </div>
                 </div>
 
-                <!-- Project 3 -->
+                <!-- Project 4 -->
                 <div class="project-card">
-                    <div class="project-preview" data-url="https://coffeeshop.gt.tc" data-video="previews/coffee.mp4">
-                        <div class="preview-placeholder"><i class="fas fa-play-circle"></i><span>Hover to preview</span></div>
-                    </div>
                     <div class="project-header">
                         <div class="project-category">Ecommerce Platform</div>
                         <h3>Coffee Corner</h3>
@@ -926,37 +862,6 @@
                         </div>
                         <p style="font-size: 0.85rem; color: var(--text-secondary); margin: 0.75rem 0;">Type: Graduation Project | Team: Islam Nabil, Osama Sayed, Froeid Samer, Basma Reda</p>
                         <a href="https://coffeeshop.gt.tc" class="project-link" target="_blank">
-                            Visit Project <i class="fas fa-external-link-alt"></i>
-                        </a>
-                    </div>
-                </div>
-
-                <!-- Project 4 -->
-                <div class="project-card">
-                    <div class="project-preview" data-url="https://damas.peterkostandy.com" data-video="previews/damas.mp4">
-                        <div class="preview-placeholder"><i class="fas fa-play-circle"></i><span>Hover to preview</span></div>
-                    </div>
-                    <div class="project-header">
-                        <div class="project-category">Bilingual Business Website</div>
-                        <h3>DAMAS</h3>
-                        <p class="project-description">Bilingual (English & German) PHP website with MySQL backend and responsive design. Professional business website designed to provide clean and responsive user experience while supporting multilingual content and dynamic page management for business presentation.</p>
-                    </div>
-                    <div class="project-body">
-                        <ul class="project-features">
-                            <li>Bilingual support (English & German)</li>
-                            <li>Dynamic content management</li>
-                            <li>PHP backend with MySQL</li>
-                            <li>SEO-friendly structure</li>
-                            <li>Responsive design across devices</li>
-                        </ul>
-                        <div class="project-tags">
-                            <span class="tag">PHP</span>
-                            <span class="tag">MySQL</span>
-                            <span class="tag">Bootstrap</span>
-                            <span class="tag">JavaScript</span>
-                        </div>
-                        <p style="font-size: 0.85rem; color: var(--text-secondary); margin: 0.75rem 0;">Duration: 1 Week | Type: Corporate/Business</p>
-                        <a href="https://damas.peterkostandy.com" class="project-link" target="_blank">
                             Visit Project <i class="fas fa-external-link-alt"></i>
                         </a>
                     </div>
@@ -1049,42 +954,5 @@
             <p>&copy; 2024 Froeid. All rights reserved. | Frontend & WordPress Developer</p>
         </div>
     </footer>
-
-    <script>
-        // Hover preview: each .project-preview[data-video] loads its video when the page loads,
-        // shows the first frame, plays on hover and rewinds on leave.
-        // If the video file can't be loaded, the preview area is removed (see the console warning).
-        (function () {
-            document.querySelectorAll('.project-preview').forEach(box => {
-                const card = box.closest('.project-card');
-                const src = box.dataset.video;
-                if (!src) { box.remove(); return; }
-
-                const video = document.createElement('video');
-                video.className = 'preview-video';
-                video.muted = true;
-                video.loop = true;
-                video.playsInline = true;
-                video.preload = 'auto';
-
-                const play = () => { const p = video.play(); if (p && p.catch) p.catch(() => {}); };
-
-                video.addEventListener('loadeddata', () => {
-                    box.classList.add('is-loaded');
-                    if (card.matches(':hover')) play();
-                });
-                video.addEventListener('error', () => {
-                    console.warn('Preview video failed to load:', src);
-                    box.remove();
-                });
-
-                video.src = src;
-                box.appendChild(video);
-
-                card.addEventListener('mouseenter', () => { if (box.classList.contains('is-loaded')) play(); });
-                card.addEventListener('mouseleave', () => { video.pause(); video.currentTime = 0; });
-            });
-        })();
-    </script>
 </body>
 </html>
