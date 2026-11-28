@@ -241,8 +241,84 @@
             display: grid;
             grid-template-columns: repeat(3, 1fr);
             gap: 1.5rem;
-            max-width: 1200px;
+            max-width: 1100px;
             margin: 0 auto;
+        }
+
+        /* Live preview (auto-load + auto-scroll on hover) */
+        .project-preview {
+            position: relative;
+            height: 240px;
+            overflow: hidden;
+            background: #0b1220;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .project-preview .preview-placeholder {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 0.5rem;
+            color: var(--text-secondary);
+            font-size: 0.85rem;
+            background: linear-gradient(135deg, #111a2e, #1b2744);
+            transition: opacity 0.4s ease;
+            z-index: 2;
+        }
+
+        .project-preview .preview-placeholder i {
+            font-size: 1.6rem;
+            color: var(--primary);
+        }
+
+        .project-preview.is-loaded .preview-placeholder {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .project-preview video.preview-video {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            object-position: top;
+            background: #0b1220;
+        }
+
+        .project-preview.is-loaded::after {
+            content: "\25B6  Hover to preview";
+            position: absolute;
+            right: 10px;
+            bottom: 10px;
+            padding: 0.3rem 0.7rem;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.8);
+            color: var(--text-primary);
+            font-size: 0.72rem;
+            z-index: 3;
+            pointer-events: none;
+            transition: opacity 0.3s ease;
+        }
+
+        .project-card:hover .project-preview.is-loaded::after {
+            opacity: 0;
+        }
+
+        .project-preview iframe {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 1280px;
+            height: 5000px;
+            border: 0;
+            transform-origin: top left;
+            pointer-events: none;
+            will-change: transform;
+            background: #fff;
         }
 
         .project-card {
@@ -760,6 +836,9 @@
             <div class="projects-grid">
                 <!-- Project 1 -->
                 <div class="project-card">
+                    <div class="project-preview" data-url="https://damas.peterkostandy.com" data-video="previews/damas.mp4">
+                        <div class="preview-placeholder"><i class="fas fa-play-circle"></i><span>Hover to preview</span></div>
+                    </div>
                     <div class="project-header">
                         <div class="project-category">Bilingual Business Website</div>
                         <h3>DAMAS</h3>
@@ -788,6 +867,9 @@
 
                 <!-- Project 2 -->
                 <div class="project-card">
+                    <div class="project-preview" data-url="https://mhbouzo-transport.de" data-video="previews/mhbouzo.mp4">
+                        <div class="preview-placeholder"><i class="fas fa-play-circle"></i><span>Hover to preview</span></div>
+                    </div>
                     <div class="project-header">
                         <div class="project-category">Transport & Logistics</div>
                         <h3>MHBouzo Transport</h3>
@@ -815,6 +897,9 @@
 
                 <!-- Project 3 -->
                 <div class="project-card">
+                    <div class="project-preview" data-url="https://alkhaledfurniture.com" data-video="previews/alkhaled.mp4">
+                        <div class="preview-placeholder"><i class="fas fa-play-circle"></i><span>Hover to preview</span></div>
+                    </div>
                     <div class="project-header">
                         <div class="project-category">Furniture Business</div>
                         <h3>Al Khaled Furniture</h3>
@@ -842,6 +927,9 @@
 
                 <!-- Project 4 -->
                 <div class="project-card">
+                    <div class="project-preview" data-url="https://coffeeshop.gt.tc" data-video="previews/coffee.mp4">
+                        <div class="preview-placeholder"><i class="fas fa-play-circle"></i><span>Hover to preview</span></div>
+                    </div>
                     <div class="project-header">
                         <div class="project-category">Ecommerce Platform</div>
                         <h3>Coffee Corner</h3>
@@ -954,5 +1042,104 @@
             <p>&copy; 2024 Froeid. All rights reserved. | Frontend & WordPress Developer</p>
         </div>
     </footer>
+
+    <script>
+        // Hover preview.
+        // The video (data-video) starts downloading as soon as the page loads and shows its first frame.
+        // Hover = play, leave = pause + rewind. If the video file is missing, the live site is loaded
+        // in an iframe on first hover instead (only works if that site allows framing).
+        (function () {
+            const VIEWPORT_W = 1280;
+            const SCROLL_PX = 3200;
+            const PX_PER_SEC = 260;
+
+            document.querySelectorAll('.project-preview').forEach(box => {
+                const card = box.closest('.project-card');
+                let media = null, kind = null, anim = null;
+
+                const scale = () => box.clientWidth / VIEWPORT_W;
+                const hovering = () => card.matches(':hover');
+
+                function play() {
+                    if (!media) return;
+                    if (kind === 'video') {
+                        const p = media.play();
+                        if (p && p.catch) p.catch(() => {});
+                    } else {
+                        if (anim) anim.cancel();
+                        const s = scale();
+                        anim = media.animate(
+                            [
+                                { transform: 'scale(' + s + ') translateY(0)' },
+                                { transform: 'scale(' + s + ') translateY(-' + SCROLL_PX + 'px)' }
+                            ],
+                            { duration: (SCROLL_PX / PX_PER_SEC) * 1000, easing: 'linear', fill: 'forwards' }
+                        );
+                    }
+                }
+
+                function stop() {
+                    if (!media) return;
+                    if (kind === 'video') {
+                        media.pause();
+                        media.currentTime = 0;
+                    } else if (anim) {
+                        anim.cancel();
+                        anim = null;
+                    }
+                }
+
+                function mountIframe() {
+                    kind = 'iframe';
+                    media = document.createElement('iframe');
+                    media.setAttribute('scrolling', 'no');
+                    media.setAttribute('tabindex', '-1');
+                    media.setAttribute('title', 'Website preview');
+                    media.style.transform = 'scale(' + scale() + ')';
+                    media.addEventListener('load', () => {
+                        box.classList.add('is-loaded');
+                        if (hovering()) play();
+                    });
+                    media.src = box.dataset.url;
+                    box.appendChild(media);
+                }
+
+                function mountVideo() {
+                    kind = 'video';
+                    media = document.createElement('video');
+                    media.className = 'preview-video';
+                    media.muted = true;
+                    media.loop = true;
+                    media.playsInline = true;
+                    media.preload = 'auto';
+                    media.addEventListener('loadeddata', () => {
+                        box.classList.add('is-loaded');
+                        if (hovering()) play();
+                    });
+                    media.addEventListener('error', () => {
+                        // video file missing: forget it, fall back to the iframe on first hover
+                        media.remove();
+                        media = null;
+                        kind = null;
+                        box.dataset.video = '';
+                    });
+                    media.src = box.dataset.video;
+                    box.appendChild(media);
+                }
+
+                // Load the video right away (page load)
+                if (box.dataset.video) mountVideo();
+
+                card.addEventListener('mouseenter', () => {
+                    if (!media) {
+                        mountIframe();
+                    } else if (box.classList.contains('is-loaded')) {
+                        play();
+                    }
+                });
+                card.addEventListener('mouseleave', stop);
+            });
+        })();
+    </script>
 </body>
 </html>
