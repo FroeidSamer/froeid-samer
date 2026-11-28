@@ -36,7 +36,33 @@ const SITES = {
 const HEADED = process.env.HEADED === '1';
 const USE_CHROME = process.env.CHROME === '1';
 const TOKEN = process.env.PREVIEW_TOKEN || '';
-const ONLY = process.argv.slice(2);
+
+// Command line:
+//   node record-previews.js                      -> all sites
+//   node record-previews.js damas coffee         -> only these
+//   node record-previews.js damas=http://localhost/damas   -> record this URL instead (e.g. your local copy
+//                                                   of the site, which has no human-verification page)
+//   node record-previews.js --file damas=C:\\videos\\damas-screen.mp4
+//                                                -> no browser: turn your own screen recording into
+//                                                   previews/damas.mp4 (trimmed + compressed)
+//   TRIM_START=3 TRIM_END=20 (seconds) can be set to cut your screen recording.
+const ONLY = [];
+const URL_OVERRIDE = {};
+const FILE_INPUT = {};
+{
+  const a = process.argv.slice(2);
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === '--file' && a[i + 1]) {
+      const [n, ...rest] = a[++i].split('=');
+      FILE_INPUT[n] = rest.join('=');
+      ONLY.push(n);
+    } else if (a[i].includes('=')) {
+      const [n, ...rest] = a[i].split('=');
+      URL_OVERRIDE[n] = rest.join('=');
+      ONLY.push(n);
+    } else ONLY.push(a[i]);
+  }
+}
 
 const OUT = path.join(__dirname, 'previews');
 const TMP = path.join(__dirname, '.recording-tmp');
@@ -316,12 +342,30 @@ async function recordOnce(browser, url, state, extra) {
   if (USE_CHROME) launch.channel = 'chrome';
   const browser = await chromium.launch(launch);
 
-  const names = Object.keys(SITES).filter(n => !ONLY.length || ONLY.includes(n));
+  const names = [...new Set([...Object.keys(SITES), ...Object.keys(FILE_INPUT)])].filter(n => !ONLY.length || ONLY.includes(n));
   const report = {};
 
   for (const name of names) {
-    const url = SITES[name];
-    console.log('\n' + name, url);
+    const url = URL_OVERRIDE[name] || SITES[name];
+    console.log('\n' + name, FILE_INPUT[name] || url);
+
+    if (FILE_INPUT[name]) {
+      try {
+        if (!ffmpeg) throw new Error('ffmpeg is required for --file');
+        const out = path.join(OUT, name + '.mp4');
+        const args = ['-y'];
+        if (process.env.TRIM_START) args.push('-ss', process.env.TRIM_START);
+        args.push('-i', FILE_INPUT[name]);
+        if (process.env.TRIM_END) args.push('-to', String(+process.env.TRIM_END - (+process.env.TRIM_START || 0)));
+        args.push('-an', '-vf', 'scale=960:-2', '-r', '24', '-c:v', 'libx264', '-crf', '30',
+          '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out);
+        execFileSync('ffmpeg', args, { stdio: 'ignore' });
+        report[name] = 'OK from your file -> ' + out;
+      } catch (e) { report[name] = 'SKIPPED: ' + e.message; }
+      console.log('  ->', report[name]);
+      continue;
+    }
+
     try {
       const state = await prepVisit(browser, url);
 
