@@ -115,6 +115,7 @@ function cleanerInPage() {
   const TEXT = /cookie|cookies|consent|datenschutz|privacy|akzeptieren|accept all|كوكيز|ملفات تعريف الارتباط/i;
   const CSS =
     '::-webkit-scrollbar{display:none!important}html{scrollbar-width:none!important}' +
+    '*{scroll-behavior:auto!important;scroll-snap-type:none!important;scroll-snap-align:none!important;scroll-snap-stop:normal!important}' +
     '#onetrust-consent-sdk,#CybotCookiebotDialog,.cmplz-cookiebanner,#cookie-law-info-bar,#cookie-notice,' +
     '.cc-window,.cookie-notice,.cookie-banner,#tidio-chat,#tidio-chat-iframe,iframe[id*="tidio" i],' +
     '.pum-overlay,.pum-container,.mfp-bg,.mfp-wrap{display:none!important}';
@@ -123,6 +124,21 @@ function cleanerInPage() {
     '[id*="popup" i],[class*="popup" i],[id*="modal" i],[class*="modal" i],[class*="overlay" i],[class*="newsletter" i],' +
     '[id*="chat" i],[class*="chat" i],[id*="whatsapp" i],[class*="whatsapp" i],[class*="announcement" i]';
   let hiddenAny = false;
+
+  // The element that really scrolls: null = the normal window scroll, otherwise an inner container
+  // (pages with body{overflow:hidden} + a 100vh scrolling wrapper).
+  window.__getScroller = function () {
+    const vh = window.innerHeight;
+    const de = document.scrollingElement || document.documentElement;
+    if (de.scrollHeight > vh + 100) return null;
+    let best = null, bestH = vh + 100, n = 0;
+    for (const el of document.querySelectorAll('*')) {
+      if (++n > 4000) break;
+      if (el.clientHeight < vh * 0.8 || el.scrollHeight <= bestH) continue;
+      if (/(auto|scroll)/.test(getComputedStyle(el).overflowY)) { best = el; bestH = el.scrollHeight; }
+    }
+    return best;
+  };
 
   function inject() {
     if (document.getElementById('__preview_clean_css')) return;
@@ -169,13 +185,15 @@ function cleanerInPage() {
       eagerImages();
       document.querySelectorAll(SEL).forEach(check);
       document.querySelectorAll('body > *, body > * > *').forEach(check);
-      if (hiddenAny) {
-        // a popup may have frozen scrolling: unlock it
+      if (hiddenAny || document.readyState === 'complete') {
+        // a popup / preloader may have frozen scrolling: unlock it
         const b = document.body, h = document.documentElement;
         [h, b].forEach(n => {
-          if (getComputedStyle(n).overflowY === 'hidden') n.style.setProperty('overflow-y', 'auto', 'important');
+          if (getComputedStyle(n).overflowY === 'hidden' && (hiddenAny || h.scrollHeight > window.innerHeight * 1.2)) {
+            n.style.setProperty('overflow-y', 'auto', 'important');
+          }
         });
-        if (getComputedStyle(b).position === 'fixed') b.style.setProperty('position', 'static', 'important');
+        if (hiddenAny && getComputedStyle(b).position === 'fixed') b.style.setProperty('position', 'static', 'important');
       }
     } catch (e) {}
   }
@@ -249,13 +267,16 @@ async function load(page, url) {
 async function warmUp(page) {
   await page.evaluate(async ({ max }) => {
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    const vh = window.innerHeight;
+    const sc = window.__getScroller ? window.__getScroller() : null;
+    const vh = sc ? sc.clientHeight : window.innerHeight;
+    const total = () => sc ? sc.scrollHeight : Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
+    const set = v => { if (sc) sc.scrollTop = v; else window.scrollTo(0, v); };
     let y = 0;
     for (let i = 0; i < 40; i++) {
-      const limit = Math.min(Math.max(0, document.documentElement.scrollHeight - vh), max);
+      const limit = Math.min(Math.max(0, total() - vh), max);
       if (y >= limit) break;
       y = Math.min(limit, y + vh * 0.6);
-      window.scrollTo(0, y);
+      set(y);
       await sleep(400);
     }
     try { await document.fonts.ready; } catch (e) {}
@@ -265,7 +286,10 @@ async function warmUp(page) {
     () => Array.from(document.images).every(i => i.complete),
     null, { timeout: 20000 }
   ).catch(() => {});
-  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.evaluate(() => {
+    const sc = window.__getScroller ? window.__getScroller() : null;
+    if (sc) sc.scrollTop = 0; else window.scrollTo(0, 0);
+  });
 }
 
 // Uses ffmpeg from your PATH, or the one installed by:  npm i ffmpeg-static
@@ -323,10 +347,11 @@ async function recordOnce(browser, url, state, extra) {
     storageState: state,
     recordVideo: { dir: TMP, size: SIZE },
   });
-  let page, startAt = 0, error = null, scrollable = true;
+  let page, startAt = 0, error = null, scrollable = true, blocked = false, info = '';
   try {
     await ctx.addInitScript(cleanerInPage);
     page = await ctx.newPage();
+    await page.exposeFunction('__wheel', dy => page.mouse.wheel(0, Math.round(dy)));   // used only if code-scrolling is blocked
     const t0 = Date.now();
 
     await load(page, url);
@@ -339,34 +364,62 @@ async function recordOnce(browser, url, state, extra) {
     startAt = Math.max(0, (Date.now() - t0) / 1000 - HOLD);   // everything before this gets trimmed
 
     // Recorded part:  1) whole page, top to bottom   2) back to the top   3) section by section
-    scrollable = await page.evaluate(async (o) => {
+    await page.mouse.move(SIZE.width / 2, SIZE.height / 2);
+    const res = await page.evaluate(async (o) => {
       const sleep = ms => new Promise(res => setTimeout(res, ms));
-      const vh = window.innerHeight, vw = window.innerWidth;
-      const docH = () => Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
-      const limit = Math.max(0, docH() - vh);
-      if (limit < 100) { await sleep(3000); return false; }   // page is not scrollable
+      const frame = () => new Promise(res => requestAnimationFrame(res));
+      const scEl = window.__getScroller ? window.__getScroller() : null;   // null = normal window scrolling
+      const vh = scEl ? scEl.clientHeight : window.innerHeight;
+      const vw = window.innerWidth;
+      const total = () => scEl ? scEl.scrollHeight : Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+      const origin = () => scEl ? scEl.getBoundingClientRect().top : 0;
+      const getY = () => scEl ? scEl.scrollTop : window.scrollY;
+      const nativeSet = v => { if (scEl) scEl.scrollTop = v; else window.scrollTo(0, v); };
+      const limit = Math.max(0, total() - vh);
+      const scName = scEl ? (scEl.tagName.toLowerCase() + (scEl.id ? '#' + scEl.id : '')) : 'window';
+      if (limit < 100) {
+        await sleep(3000);
+        return { status: 'short', info: 'page is not scrollable (height ' + total() + 'px, view ' + vh + 'px)' };
+      }
+
+      // Can code scroll this page? Some pages block it (scroll-snap, locks, custom scrolling): then use the mouse wheel.
+      nativeSet(300); await sleep(300);
+      const useWheel = Math.abs(getY() - 300) > 60;
+      nativeSet(0); await sleep(200);
+      const setY = async v => {
+        if (!useWheel) { nativeSet(v); return; }
+        const d = v - getY();
+        if (Math.abs(d) >= 1) await window.__wheel(d);
+      };
 
       const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-      const goTo = (to, ms) => new Promise(res => {          // smooth ease-in-out move
-        const from = window.scrollY, t0 = performance.now();
-        (function step(now) {
-          const t = Math.min(1, (now - t0) / ms);
-          window.scrollTo(0, from + (to - from) * ease(t));
-          if (t < 1) requestAnimationFrame(step); else res();
-        })(t0);
-      });
-      const linear = (to, speed) => new Promise(res => {     // constant speed move
-        const from = window.scrollY, dist = Math.abs(to - from), dir = Math.sign(to - from), t0 = performance.now();
-        (function step(now) {
-          const d = Math.min(dist, ((now - t0) / 1000) * speed);
-          window.scrollTo(0, from + dir * d);
-          if (d < dist) requestAnimationFrame(step); else res();
-        })(t0);
-      });
+      const goTo = async (to, ms) => {                      // smooth ease-in-out move
+        const from = getY(), t0 = performance.now();
+        for (;;) {
+          const t = Math.min(1, (performance.now() - t0) / ms);
+          await setY(from + (to - from) * ease(t));
+          if (t >= 1) break;
+          await frame();
+        }
+      };
+      const linear = async (to, speed) => {                 // constant-speed move
+        const from = getY(), dist = Math.abs(to - from), dir = Math.sign(to - from), t0 = performance.now();
+        for (;;) {
+          const d = Math.min(dist, ((performance.now() - t0) / 1000) * speed);
+          await setY(from + dir * d);
+          if (d >= dist) break;
+          await frame();
+        }
+      };
 
       // 1) the whole page, top to bottom (faster on long pages so it never exceeds FULL_MAX_SEC)
       await linear(limit, Math.max(o.speed, limit / o.fullMaxSec));
       await sleep(700);
+      const reached = getY();
+      if (reached < limit * 0.5) {
+        return { status: 'blocked', info: 'scroll did not move (' + (useWheel ? 'mouse wheel' : 'code') + ', scroller=' + scName +
+                 ', reached ' + Math.round(reached) + ' of ' + limit + 'px)' };
+      }
 
       // 2) back to the top
       await goTo(0, 1100);
@@ -386,17 +439,17 @@ async function recordOnce(browser, url, state, extra) {
                !/^(SCRIPT|STYLE|LINK|NOSCRIPT)$/.test(el.tagName);
       };
       // find the element whose children are the page sections (skip single full-page wrappers)
-      let root = document.body;
+      let root = scEl || document.body;
       for (let i = 0; i < 6; i++) {
         const kids = [...root.children].filter(vis);
         if (kids.filter(k => k.getBoundingClientRect().height >= vh * 0.35).length >= 3) break;
-        const big = kids.find(k => k.getBoundingClientRect().height > docH() * 0.8);
+        const big = kids.find(k => k.getBoundingClientRect().height > total() * 0.8);
         if (!big) break;
         root = big;
       }
       let ys = [...root.children].filter(vis)
         .filter(k => k.getBoundingClientRect().height >= vh * 0.35)
-        .map(k => Math.round(k.getBoundingClientRect().top + window.scrollY - off))
+        .map(k => Math.round(k.getBoundingClientRect().top - origin() + getY() - off))
         .filter(y => y > 40 && y <= limit + 5);
       // fallback: no clear sections -> step down one screen at a time
       if (ys.length < 2) { ys = []; for (let y = vh * 0.9; y < limit; y += vh * 0.9) ys.push(Math.round(y)); }
@@ -411,21 +464,25 @@ async function recordOnce(browser, url, state, extra) {
       }
       for (let i = 0; i < pick.length; i++) {
         if (i > 0) {
-          const dist = Math.abs(pick[i] - window.scrollY);
+          const dist = Math.abs(pick[i] - getY());
           await goTo(Math.min(limit, Math.max(0, pick[i])), Math.min(1300, Math.max(700, (dist / 1100) * 1000)));
         }
         await sleep(o.holdMs);
       }
       await sleep(400);
-      return true;
+      return { status: 'ok', info: (useWheel ? 'scrolled with mouse wheel' : 'scrolled with code') + ', scroller=' + scName +
+               ', page ' + (limit + vh) + 'px, ' + pick.length + ' section stops' };
     }, { speed: SPEED, fullMaxSec: FULL_MAX_SEC, maxStops: SECTION_MAX, holdMs: SECTION_HOLD_MS });
+    scrollable = res.status !== 'short';
+    blocked = res.status === 'blocked';
+    info = res.info;
   } catch (e) {
     error = e;
   }
   const video = page ? page.video() : null;
   await ctx.close();                               // finalizes the .webm
   if (error) throw error;
-  return { webm: await video.path(), startAt, scrollable };
+  return { webm: await video.path(), startAt, scrollable, blocked, info };
 }
 
 (async () => {
@@ -468,6 +525,8 @@ async function recordOnce(browser, url, state, extra) {
         const extra = attempt === 1 ? 0 : 6000;
         if (attempt === 2) console.log('  video looks blank, retrying with longer waits ...');
         result = await recordOnce(browser, url, state, extra);
+        console.log('  ' + result.info);
+        if (result.blocked) break;
 
         if (!ffmpeg) break;
         const startAt = Math.min(result.startAt, 120);
@@ -484,11 +543,13 @@ async function recordOnce(browser, url, state, extra) {
         continue;
       }
 
-      const bad = stats && (stats.ratio >= 0.25 || stats.longest >= 6);
+      const bad = result.blocked || (stats && (stats.ratio >= 0.25 || stats.longest >= 6));
       if (bad) {
         const check = path.join(OUT, '_check-' + name + '.webm');
         fs.renameSync(tmpMp4, check);
-        report[name] = 'BLANK (' + Math.round(stats.ratio * 100) + '% white frames) - NOT used. Look at ' + check;
+        report[name] = result.blocked
+          ? 'DID NOT SCROLL - NOT used (' + result.info + '). Look at ' + check
+          : 'BLANK (' + Math.round(stats.ratio * 100) + '% white frames) - NOT used. Look at ' + check;
       } else {
         fs.renameSync(tmpMp4, path.join(OUT, name + '.webm'));
         report[name] = 'OK' + (result.scrollable ? '' : ' (warning: page was not scrollable, video is static)');
