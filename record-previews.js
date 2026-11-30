@@ -1,4 +1,4 @@
-// Records a short, clean, auto-scrolling video of each live site -> previews/<name>.mp4
+// Records a short, clean, auto-scrolling video of each live site -> previews/<name>.webm
 //
 // Setup (once):   npm i playwright && npx playwright install chromium
 // Run all:        node record-previews.js
@@ -10,7 +10,7 @@
 //   PREVIEW_TOKEN=xyz send the header "x-preview-token: xyz" with every request, so your site/CDN can
 //                     let the recorder through its bot check (add that exception on the site side)
 //
-// Needs ffmpeg for mp4 conversion, trimming and the blank-video check.
+// Needs ffmpeg (with libvpx-vp9) for webm conversion, trimming and the blank-video check.
 //
 // What it does per site:
 //  1. PREP visit (not recorded): waits out any human-verification page, accepts cookies, closes popups,
@@ -19,7 +19,7 @@
 //     content and reveal-on-scroll sections are already loaded, jumps back to the top, then scrolls
 //     smoothly. Everything before the smooth scroll is trimmed from the final video.
 //  3. CHECK: the finished video is scanned for blank/white frames. A blank result is retried once and,
-//     if it is still blank, is NOT saved as the preview (saved as previews/_check-<name>.mp4 instead).
+//     if it is still blank, is NOT saved as the preview (saved as previews/_check-<name>.webm instead).
 
 const { chromium } = require('playwright');
 const { execFileSync } = require('child_process');
@@ -31,6 +31,7 @@ const SITES = {
   mhbouzo:  'https://mhbouzo-transport.de',
   alkhaled: 'https://alkhaledfurniture.com',
   coffee:   'https://coffeeshop.gt.tc',
+  rawaa:    'https://rawaagebaeudereinigung.peterkostandy.com/',
 };
 
 const HEADED = process.env.HEADED === '1';
@@ -42,9 +43,9 @@ const TOKEN = process.env.PREVIEW_TOKEN || '';
 //   node record-previews.js damas coffee         -> only these
 //   node record-previews.js damas=http://localhost/damas   -> record this URL instead (e.g. your local copy
 //                                                   of the site, which has no human-verification page)
-//   node record-previews.js --file damas=C:\\videos\\damas-screen.mp4
+//   node record-previews.js --file damas=C:\\videos\\damas-screen.webm
 //                                                -> no browser: turn your own screen recording into
-//                                                   previews/damas.mp4 (trimmed + compressed)
+//                                                   previews/damas.webm (trimmed + compressed)
 //   TRIM_START=3 TRIM_END=20 (seconds) can be set to cut your screen recording.
 const ONLY = [];
 const URL_OVERRIDE = {};
@@ -66,7 +67,14 @@ const FILE_INPUT = {};
 
 const OUT = path.join(__dirname, 'previews');
 const TMP = path.join(__dirname, '.recording-tmp');
-const SIZE = { width: 1280, height: 800 };
+const SIZE = { width: 1440, height: 960 };   // 3:2, the same shape as the preview box in index.html
+const OUT_W = 960, OUT_H = 640;              // final video size (3:2)
+const MAX_SECONDS = 40;                      // hard limit for every video
+// WebM (VP9), no audio, 24fps, cropped/scaled to exactly OUT_W x OUT_H, max MAX_SECONDS
+const WEBM_ARGS = ['-an', '-t', String(MAX_SECONDS),
+  '-vf', 'scale=' + OUT_W + ':' + OUT_H + ':force_original_aspect_ratio=increase,crop=' + OUT_W + ':' + OUT_H,
+  '-r', '24', '-c:v', 'libvpx-vp9', '-crf', '36', '-b:v', '0', '-row-mt', '1',
+  '-deadline', 'good', '-cpu-used', '4'];
 const SPEED = 220;        // px per second
 const MAX_SCROLL = 3500;  // px
 const HOLD = 0.6;         // seconds shown before the scroll starts
@@ -335,7 +343,7 @@ async function recordOnce(browser, url, state, extra) {
 
 (async () => {
   const ffmpeg = hasFfmpeg();
-  if (!ffmpeg) console.log('ffmpeg not found: no trimming / mp4 / blank check. Videos will be saved as .webm.');
+  if (!ffmpeg) console.log('ffmpeg not found: no trimming / size limit / blank check. Videos will be saved as .webm.');
   fs.mkdirSync(OUT, { recursive: true });
 
   const launch = { headless: !HEADED, args: ['--disable-blink-features=AutomationControlled'] };
@@ -352,13 +360,12 @@ async function recordOnce(browser, url, state, extra) {
     if (FILE_INPUT[name]) {
       try {
         if (!ffmpeg) throw new Error('ffmpeg is required for --file');
-        const out = path.join(OUT, name + '.mp4');
+        const out = path.join(OUT, name + '.webm');
         const args = ['-y'];
         if (process.env.TRIM_START) args.push('-ss', process.env.TRIM_START);
         args.push('-i', FILE_INPUT[name]);
         if (process.env.TRIM_END) args.push('-to', String(+process.env.TRIM_END - (+process.env.TRIM_START || 0)));
-        args.push('-an', '-vf', 'scale=960:-2', '-r', '24', '-c:v', 'libx264', '-crf', '30',
-          '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out);
+        args.push(...WEBM_ARGS, out);
         execFileSync('ffmpeg', args, { stdio: 'ignore' });
         report[name] = 'OK from your file -> ' + out;
       } catch (e) { report[name] = 'SKIPPED: ' + e.message; }
@@ -369,7 +376,7 @@ async function recordOnce(browser, url, state, extra) {
     try {
       const state = await prepVisit(browser, url);
 
-      let result = null, stats = null, tmpMp4 = path.join(OUT, '_tmp-' + name + '.mp4');
+      let result = null, stats = null, tmpMp4 = path.join(OUT, '_tmp-' + name + '.webm');
       for (let attempt = 1; attempt <= 2; attempt++) {
         const extra = attempt === 1 ? 0 : 6000;
         if (attempt === 2) console.log('  video looks blank, retrying with longer waits ...');
@@ -377,12 +384,7 @@ async function recordOnce(browser, url, state, extra) {
 
         if (!ffmpeg) break;
         const startAt = Math.min(result.startAt, 120);
-        execFileSync('ffmpeg', [
-          '-y', '-ss', startAt.toFixed(2), '-i', result.webm, '-an',
-          '-vf', 'scale=960:-2', '-r', '24',
-          '-c:v', 'libx264', '-crf', '30', '-preset', 'veryfast',
-          '-pix_fmt', 'yuv420p', '-movflags', '+faststart', tmpMp4,
-        ], { stdio: 'ignore' });
+        execFileSync('ffmpeg', ['-y', '-ss', startAt.toFixed(2), '-i', result.webm, ...WEBM_ARGS, tmpMp4], { stdio: 'ignore' });
         stats = blankStats(tmpMp4);
         const bad = stats && (stats.ratio >= 0.25 || stats.longest >= 6);
         if (!bad) break;
@@ -391,22 +393,22 @@ async function recordOnce(browser, url, state, extra) {
       if (!ffmpeg) {
         const dest = path.join(OUT, name + '.webm');
         fs.copyFileSync(result.webm, dest);
-        report[name] = 'saved ' + dest + ' (not trimmed/checked; use .webm in data-video)';
+        report[name] = 'saved ' + dest + ' (raw recording: not trimmed, not size-limited, not checked)';
         continue;
       }
 
       const bad = stats && (stats.ratio >= 0.25 || stats.longest >= 6);
       if (bad) {
-        const check = path.join(OUT, '_check-' + name + '.mp4');
+        const check = path.join(OUT, '_check-' + name + '.webm');
         fs.renameSync(tmpMp4, check);
         report[name] = 'BLANK (' + Math.round(stats.ratio * 100) + '% white frames) - NOT used. Look at ' + check;
       } else {
-        fs.renameSync(tmpMp4, path.join(OUT, name + '.mp4'));
+        fs.renameSync(tmpMp4, path.join(OUT, name + '.webm'));
         report[name] = 'OK' + (result.scrollable ? '' : ' (warning: page was not scrollable, video is static)');
       }
     } catch (e) {
       report[name] = 'SKIPPED: ' + e.message;
-      try { fs.rmSync(path.join(OUT, '_tmp-' + name + '.mp4'), { force: true }); } catch {}
+      try { fs.rmSync(path.join(OUT, '_tmp-' + name + '.webm'), { force: true }); } catch {}
     }
     console.log('  ->', report[name]);
   }

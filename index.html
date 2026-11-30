@@ -191,7 +191,7 @@
         /* Skills Section */
         .skills-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
             gap: 1.5rem;
             max-width: 1000px;
             margin: 0 auto;
@@ -248,7 +248,7 @@
         /* Live preview (auto-load + auto-scroll on hover) */
         .project-preview {
             position: relative;
-            height: 240px;
+            aspect-ratio: 3 / 2;
             overflow: hidden;
             background: #0b1220;
             border-bottom: 1px solid var(--border);
@@ -957,6 +957,9 @@
 
                 <!-- Project 5 -->
                 <div class="project-card">
+                    <div class="project-preview" data-url="https://rawaagebaeudereinigung.peterkostandy.com/" data-video="previews/rawaa.webm">
+                        <div class="preview-placeholder"><i class="fas fa-play-circle"></i><span>Hover to preview</span></div>
+                    </div>
                     <div class="project-header">
                         <div class="project-category">Cleaning Company Website</div>
                         <h3>RAWAA Gebäudereinigung</h3>
@@ -977,9 +980,14 @@
                             <span class="tag">JavaScript</span>
                         </div>
                         <p style="font-size: 0.85rem; color: var(--text-secondary); margin: 0.75rem 0;">Type: Cleaning Company | Languages: English & German</p>
-                        <a href="https://github.com/FroeidSamer/-RAWAA-Geb-udereinigung" class="project-link" target="_blank">
-                            View on GitHub <i class="fas fa-external-link-alt"></i>
-                        </a>
+                        <div style="display: flex; gap: 1.25rem; flex-wrap: wrap;">
+                            <a href="https://rawaagebaeudereinigung.peterkostandy.com/" class="project-link" target="_blank">
+                                Visit Project <i class="fas fa-external-link-alt"></i>
+                            </a>
+                            <a href="https://github.com/FroeidSamer/-RAWAA-Geb-udereinigung" class="project-link" target="_blank">
+                                View on GitHub <i class="fab fa-github"></i>
+                            </a>
+                        </div>
                     </div>
                 </div>
 
