@@ -16,8 +16,11 @@
 //  1. PREP visit (not recorded): waits out any human-verification page, accepts cookies, closes popups,
 //     and saves the cookies (including a passed verification) for the recording.
 //  2. RECORDED visit: waits for the page, force-loads lazy images, does a fast WARM-UP scroll so lazy
-//     content and reveal-on-scroll sections are already loaded, jumps back to the top, then scrolls
-//     smoothly. Everything before the smooth scroll is trimmed from the final video.
+//     content and reveal-on-scroll sections are already loaded, jumps back to the top, then the video shows:
+//       a) the WHOLE page scrolling top to bottom (max 20s, faster on long pages),
+//       b) a smooth scroll back to the top,
+//       c) SECTION BY SECTION: it stops on each section for ~1.4s (max 6 sections, evenly picked).
+//     Everything before (a) is trimmed from the final video. Total is kept under 40s.
 //  3. CHECK: the finished video is scanned for blank/white frames. A blank result is retried once and,
 //     if it is still blank, is NOT saved as the preview (saved as previews/_check-<name>.webm instead).
 
@@ -75,9 +78,12 @@ const WEBM_ARGS = ['-an', '-t', String(MAX_SECONDS),
   '-vf', 'scale=' + OUT_W + ':' + OUT_H + ':force_original_aspect_ratio=increase,crop=' + OUT_W + ':' + OUT_H,
   '-r', '24', '-c:v', 'libvpx-vp9', '-crf', '36', '-b:v', '0', '-row-mt', '1',
   '-deadline', 'good', '-cpu-used', '4'];
-const SPEED = 220;        // px per second
-const MAX_SCROLL = 3500;  // px
-const HOLD = 0.6;         // seconds shown before the scroll starts
+const SPEED = 220;          // slowest speed (px/s) of the full-page pass; faster on long pages
+const FULL_MAX_SEC = 20;    // the full-page pass never takes longer than this
+const SECTION_MAX = 6;      // max number of section stops (evenly picked if the page has more)
+const SECTION_HOLD_MS = 1400; // pause on each section
+const MAX_SCROLL = 20000;   // px, how far the (unrecorded) warm-up scroll goes
+const HOLD = 0.6;           // seconds shown before the scroll starts
 const CHALLENGE_WAIT = HEADED ? 120000 : 45000;  // max wait for a human-verification page
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
@@ -262,15 +268,25 @@ async function warmUp(page) {
   await page.evaluate(() => window.scrollTo(0, 0));
 }
 
+// Uses ffmpeg from your PATH, or the one installed by:  npm i ffmpeg-static
+let FFMPEG = 'ffmpeg';
 function hasFfmpeg() {
-  try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; }
-  catch { return false; }
+  try { execFileSync(FFMPEG, ['-version'], { stdio: 'ignore' }); return true; } catch {}
+  try {
+    const bundled = require('ffmpeg-static');
+    if (bundled) {
+      execFileSync(bundled, ['-version'], { stdio: 'ignore' });
+      FFMPEG = bundled;
+      return true;
+    }
+  } catch {}
+  return false;
 }
 
 // Share of sampled frames that are (almost) blank white + longest blank run, in samples (2 per second)
 function blankStats(file) {
   try {
-    const out = execFileSync('ffmpeg', [
+    const out = execFileSync(FFMPEG, [
       '-v', 'error', '-i', file,
       '-vf', 'fps=2,signalstats,metadata=print:key=lavfi.signalstats.YMIN:file=-',
       '-f', 'null', '-',
@@ -322,16 +338,87 @@ async function recordOnce(browser, url, state, extra) {
 
     startAt = Math.max(0, (Date.now() - t0) / 1000 - HOLD);   // everything before this gets trimmed
 
-    scrollable = await page.evaluate(({ speed, max, vh }) => new Promise(resolve => {
-      const limit = Math.max(0, Math.min(document.documentElement.scrollHeight - vh, max));
-      if (limit < 100) { setTimeout(() => resolve(false), 3000); return; }
-      const start = performance.now();
-      (function step(now) {
-        const y = Math.min(limit, ((now - start) / 1000) * speed);
-        window.scrollTo(0, y);
-        if (y < limit) requestAnimationFrame(step); else setTimeout(() => resolve(true), 900);
-      })(start);
-    }), { speed: SPEED, max: MAX_SCROLL, vh: SIZE.height });
+    // Recorded part:  1) whole page, top to bottom   2) back to the top   3) section by section
+    scrollable = await page.evaluate(async (o) => {
+      const sleep = ms => new Promise(res => setTimeout(res, ms));
+      const vh = window.innerHeight, vw = window.innerWidth;
+      const docH = () => Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+      const limit = Math.max(0, docH() - vh);
+      if (limit < 100) { await sleep(3000); return false; }   // page is not scrollable
+
+      const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+      const goTo = (to, ms) => new Promise(res => {          // smooth ease-in-out move
+        const from = window.scrollY, t0 = performance.now();
+        (function step(now) {
+          const t = Math.min(1, (now - t0) / ms);
+          window.scrollTo(0, from + (to - from) * ease(t));
+          if (t < 1) requestAnimationFrame(step); else res();
+        })(t0);
+      });
+      const linear = (to, speed) => new Promise(res => {     // constant speed move
+        const from = window.scrollY, dist = Math.abs(to - from), dir = Math.sign(to - from), t0 = performance.now();
+        (function step(now) {
+          const d = Math.min(dist, ((now - t0) / 1000) * speed);
+          window.scrollTo(0, from + dir * d);
+          if (d < dist) requestAnimationFrame(step); else res();
+        })(t0);
+      });
+
+      // 1) the whole page, top to bottom (faster on long pages so it never exceeds FULL_MAX_SEC)
+      await linear(limit, Math.max(o.speed, limit / o.fullMaxSec));
+      await sleep(700);
+
+      // 2) back to the top
+      await goTo(0, 1100);
+      await sleep(600);
+
+      // 3) section by section
+      let off = 0;   // height of a fixed/sticky top bar, so a section is not hidden under it
+      document.querySelectorAll('header, nav, [class*="header" i], [class*="navbar" i], [id*="header" i], [id*="nav" i]').forEach(el => {
+        const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+        if ((cs.position === 'fixed' || cs.position === 'sticky') && r.top <= 2 && r.width >= vw * 0.6 && r.height < vh * 0.3) {
+          off = Math.max(off, r.bottom);
+        }
+      });
+      const vis = el => {
+        const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.position !== 'fixed' && r.height > 1 &&
+               !/^(SCRIPT|STYLE|LINK|NOSCRIPT)$/.test(el.tagName);
+      };
+      // find the element whose children are the page sections (skip single full-page wrappers)
+      let root = document.body;
+      for (let i = 0; i < 6; i++) {
+        const kids = [...root.children].filter(vis);
+        if (kids.filter(k => k.getBoundingClientRect().height >= vh * 0.35).length >= 3) break;
+        const big = kids.find(k => k.getBoundingClientRect().height > docH() * 0.8);
+        if (!big) break;
+        root = big;
+      }
+      let ys = [...root.children].filter(vis)
+        .filter(k => k.getBoundingClientRect().height >= vh * 0.35)
+        .map(k => Math.round(k.getBoundingClientRect().top + window.scrollY - off))
+        .filter(y => y > 40 && y <= limit + 5);
+      // fallback: no clear sections -> step down one screen at a time
+      if (ys.length < 2) { ys = []; for (let y = vh * 0.9; y < limit; y += vh * 0.9) ys.push(Math.round(y)); }
+      // drop stops that are too close to the previous one
+      const stops = [0];
+      ys.sort((a, b) => a - b).forEach(y => { if (y - stops[stops.length - 1] >= vh * 0.4) stops.push(y); });
+      // too many sections -> pick evenly
+      let pick = stops;
+      if (stops.length > o.maxStops) {
+        pick = [];
+        for (let i = 0; i < o.maxStops; i++) pick.push(stops[Math.round(i * (stops.length - 1) / (o.maxStops - 1))]);
+      }
+      for (let i = 0; i < pick.length; i++) {
+        if (i > 0) {
+          const dist = Math.abs(pick[i] - window.scrollY);
+          await goTo(Math.min(limit, Math.max(0, pick[i])), Math.min(1300, Math.max(700, (dist / 1100) * 1000)));
+        }
+        await sleep(o.holdMs);
+      }
+      await sleep(400);
+      return true;
+    }, { speed: SPEED, fullMaxSec: FULL_MAX_SEC, maxStops: SECTION_MAX, holdMs: SECTION_HOLD_MS });
   } catch (e) {
     error = e;
   }
@@ -343,14 +430,14 @@ async function recordOnce(browser, url, state, extra) {
 
 (async () => {
   const ffmpeg = hasFfmpeg();
-  if (!ffmpeg) console.log('ffmpeg not found: no trimming / size limit / blank check. Videos will be saved as .webm.');
+  if (!ffmpeg) console.log('ffmpeg not found (install it, or run: npm i ffmpeg-static): no trimming / size limit / blank check. Videos will be saved as .webm.');
   fs.mkdirSync(OUT, { recursive: true });
 
   const launch = { headless: !HEADED, args: ['--disable-blink-features=AutomationControlled'] };
   if (USE_CHROME) launch.channel = 'chrome';
   const browser = await chromium.launch(launch);
 
-  const names = [...new Set([...Object.keys(SITES), ...Object.keys(FILE_INPUT)])].filter(n => !ONLY.length || ONLY.includes(n));
+  const names = [...new Set([...Object.keys(SITES), ...Object.keys(URL_OVERRIDE), ...Object.keys(FILE_INPUT)])].filter(n => !ONLY.length || ONLY.includes(n));
   const report = {};
 
   for (const name of names) {
@@ -366,7 +453,7 @@ async function recordOnce(browser, url, state, extra) {
         args.push('-i', FILE_INPUT[name]);
         if (process.env.TRIM_END) args.push('-to', String(+process.env.TRIM_END - (+process.env.TRIM_START || 0)));
         args.push(...WEBM_ARGS, out);
-        execFileSync('ffmpeg', args, { stdio: 'ignore' });
+        execFileSync(FFMPEG, args, { stdio: 'ignore' });
         report[name] = 'OK from your file -> ' + out;
       } catch (e) { report[name] = 'SKIPPED: ' + e.message; }
       console.log('  ->', report[name]);
@@ -384,7 +471,7 @@ async function recordOnce(browser, url, state, extra) {
 
         if (!ffmpeg) break;
         const startAt = Math.min(result.startAt, 120);
-        execFileSync('ffmpeg', ['-y', '-ss', startAt.toFixed(2), '-i', result.webm, ...WEBM_ARGS, tmpMp4], { stdio: 'ignore' });
+        execFileSync(FFMPEG, ['-y', '-ss', startAt.toFixed(2), '-i', result.webm, ...WEBM_ARGS, tmpMp4], { stdio: 'ignore' });
         stats = blankStats(tmpMp4);
         const bad = stats && (stats.ratio >= 0.25 || stats.longest >= 6);
         if (!bad) break;
